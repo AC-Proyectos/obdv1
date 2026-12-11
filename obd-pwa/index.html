@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>OBD Monitor</title>
+<style>
+:root{--bg:#0b0f14;--card:#141b24;--line:#223041;--txt:#e8eef5;--mut:#8394a7;--ok:#3ddc97;--warn:#ffb020;--bad:#ff5a5f;--acc:#ff7a1a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:env(safe-area-inset-top) 16px 24px}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 0}
+h1{font-size:18px;margin:0}
+.badge{font-size:12px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.badge.on{color:var(--ok);border-color:var(--ok)}
+.badge.err{color:var(--bad);border-color:var(--bad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+.gauge{text-align:center}
+.gauge svg{width:100%;max-width:340px}
+.big{font-size:44px;font-weight:700;line-height:1}
+.unit{font-size:13px;color:var(--mut)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.grid .card{margin:0;text-align:center}
+.lbl{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
+.val{font-size:34px;font-weight:700}
+.val.warn{color:var(--warn)}.val.bad{color:var(--bad)}.val.na{color:var(--mut);font-size:15px;font-weight:500}
+.full{grid-column:1/-1}
+.btns{display:flex;gap:10px;margin:12px 0}
+button{flex:1;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:600;color:#fff;background:var(--acc)}
+button.sec{background:#243447}
+button:disabled{opacity:.5}
+details summary{cursor:pointer;color:var(--mut);font-size:14px}
+label{display:block;font-size:12px;color:var(--mut);margin:10px 0 4px}
+input{width:100%;padding:10px;border-radius:8px;border:1px solid var(--line);background:#0e141b;color:var(--txt);font-size:15px}
+.hint{font-size:12px;color:var(--mut);line-height:1.5;margin-top:8px}
+#log{font:11px ui-monospace,monospace;color:var(--mut);max-height:120px;overflow:auto;white-space:pre-wrap}
+#msg{font-size:13px;color:var(--warn);margin:8px 0}
+</style>
+</head>
+<body>
+<header><h1>OBD Monitor</h1><span id="badge" class="badge">Desconectado</span></header>
+
+<div id="msg"></div>
+
+<div class="card gauge">
+  <div class="lbl">Revoluciones por minuto</div>
+  <svg viewBox="0 0 240 140">
+    <path d="M20 120 A100 100 0 0 1 220 120" fill="none" stroke="#223041" stroke-width="16" stroke-linecap="round"/>
+    <path id="arc" d="M20 120 A100 100 0 0 1 220 120" fill="none" stroke="#ff7a1a" stroke-width="16" stroke-linecap="round" stroke-dasharray="0 314.16"/>
+    <text x="20" y="138" fill="#8394a7" font-size="9" text-anchor="middle">0</text>
+    <text x="220" y="138" fill="#8394a7" font-size="9" text-anchor="middle">8000</text>
+  </svg>
+  <div class="big" id="rpm">--</div>
+  <div class="unit">rpm</div>
+</div>
+
+<div class="grid">
+  <div class="card"><div class="lbl">Temp. refrigerante</div><div class="val na" id="cool">--</div><div class="unit">°C</div></div>
+  <div class="card"><div class="lbl">Temp. aceite</div><div class="val na" id="oilT">--</div><div class="unit">°C</div></div>
+  <div class="card full"><div class="lbl">Presión de aceite</div><div class="val na" id="oilP">No configurada</div><div class="unit" id="oilPU"></div></div>
+</div>
+
+<div class="btns">
+  <button id="bConn">Conectar</button>
+  <button id="bDemo" class="sec">Modo demo</button>
+</div>
+
+<div class="card">
+  <details>
+    <summary>Presión de aceite (PID personalizado)</summary>
+    <div class="hint">La presión de aceite NO es un PID estándar OBD-II. Cada marca usa su propio comando (normalmente modo 22). Si lo conoces para tu auto, captúralo aquí.</div>
+    <label>Header (opcional, ej. 7E0)</label><input id="cHdr" placeholder="7E0" autocapitalize="characters">
+    <label>Comando (hex, ej. 221234)</label><input id="cCmd" placeholder="221234" autocapitalize="characters">
+    <label>Fórmula con bytes A, B, C, D (ej. A*0.58 o (A*256+B)/10)</label><input id="cFor" placeholder="A*0.58">
+    <label>Unidad</label><input id="cUni" placeholder="psi">
+    <div class="btns"><button id="bSave" class="sec">Guardar</button></div>
+  </details>
+</div>
+
+<div class="card"><div class="lbl">Registro</div><div id="log"></div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const SERVICES=[0xfff0,0xffe0,0x18f0,'6e400001-b5a3-f393-e0a9-e50e24dcca9e','e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const log=t=>{const l=$('log');l.textContent+=t+'\n';l.scrollTop=l.scrollHeight};
+const setBadge=(t,c='')=>{const b=$('badge');b.textContent=t;b.className='badge '+c};
+const msg=t=>$('msg').textContent=t||'';
+
+// ---------- Transporte ----------
+let dev,server,rx,tx,buf='',pending=null,timer=null,chain=Promise.resolve(),demo=false,running=false;
+const enc=new TextEncoder(),dec=new TextDecoder();
+
+function onData(e){
+  buf+=dec.decode(e.target.value);
+  if(pending&&buf.includes('>')){
+    clearTimeout(timer);
+    const lines=buf.replace(/>/g,'').split(/[\r\n]+/).map(s=>s.trim()).filter(Boolean);
+    const p=pending;pending=null;p.res(lines.join(' '));
+  }
+}
+async function write(str){
+  const data=enc.encode(str);
+  for(let i=0;i<data.length;i+=20){
+    const ch=data.slice(i,i+20);
+    if(tx.properties.writeWithoutResponse) await tx.writeValueWithoutResponse(ch);
+    else await tx.writeValue(ch);
+  }
+}
+function send(cmd,timeout=5000){
+  const p=chain.then(()=>new Promise((res,rej)=>{
+    if(demo) return setTimeout(()=>res(simulate(cmd)),25);
+    buf='';pending={res,rej};
+    timer=setTimeout(()=>{pending=null;rej(new Error('timeout '+cmd))},timeout);
+    write(cmd+'\r').catch(rej);
+  }));
+  chain=p.catch(()=>{});
+  return p;
+}
+
+// ---------- Simulador (modo demo) ----------
+let t0=0;
+function simulate(cmd){
+  const t=(Date.now()-t0)/1000;
+  const hex=n=>Math.round(n).toString(16).toUpperCase().padStart(2,'0');
+  if(cmd==='010C'){const r=Math.round((850+Math.abs(Math.sin(t/3))*3200)*4);return `41 0C ${hex(r>>8)} ${hex(r&255)}`}
+  if(cmd==='0105') return `41 05 ${hex(40+Math.min(90,60+t*1.5))}`;
+  if(cmd==='015C') return `41 5C ${hex(40+Math.min(100,55+t*1.2))}`;
+  if(cmd==='221234') return `62 12 34 ${hex(60+Math.abs(Math.sin(t/4))*60)}`;
+  return 'OK';
+}
+
+// ---------- Parseo ----------
+function parseResp(resp,cmd){
+  const s=resp.replace(/\s/g,'').toUpperCase();
+  const head=(parseInt(cmd.slice(0,2),16)+0x40).toString(16).toUpperCase().padStart(2,'0')+cmd.slice(2);
+  const i=s.indexOf(head);
+  if(i<0) return null;
+  const h=s.slice(i+head.length),b=[];
+  for(let k=0;k+1<h.length;k+=2) b.push(parseInt(h.substr(k,2),16));
+  return b;
+}
+function evalFormula(f,b){
+  if(!/^[ABCD0-9+\-*\/().\s]+$/.test(f)) throw new Error('fórmula inválida');
+  const [A=0,B=0,C=0,D=0]=b;
+  return Function('A','B','C','D','return ('+f+')')(A,B,C,D);
+}
+
+// ---------- Sensores ----------
+const S={
+  rpm:{cmd:'010C',n:2,every:1,f:b=>(b[0]*256+b[1])/4},
+  cool:{cmd:'0105',n:1,every:4,f:b=>b[0]-40},
+  oilT:{cmd:'015C',n:1,every:4,f:b=>b[0]-40},
+};
+function loadCustom(){
+  try{return JSON.parse(localStorage.getItem('oilP'))||null}catch(e){return null}
+}
+function setupCustom(){
+  const c=loadCustom();
+  delete S.oilP;
+  if(c&&c.cmd&&c.formula){
+    S.oilP={cmd:c.cmd.toUpperCase(),n:1,every:2,hdr:c.hdr,f:b=>evalFormula(c.formula,b)};
+    $('oilPU').textContent=c.unit||'';
+    $('oilP').className='val';$('oilP').textContent='--';
+  }else{
+    $('oilP').className='val na';$('oilP').textContent='No configurada';$('oilPU').textContent='';
+  }
+  Object.values(S).forEach(s=>{s.fails=0;s.dead=false});
+}
+function render(k,v){
+  const r=Math.round(v*10)/10;
+  if(k==='rpm'){
+    $('rpm').textContent=Math.round(v);
+    $('arc').setAttribute('stroke-dasharray',`${Math.min(1,v/8000)*314.16} 314.16`);
+    $('arc').setAttribute('stroke',v>6000?'#ff5a5f':v>4500?'#ffb020':'#ff7a1a');
+    return;
+  }
+  const el=$(k);
+  el.textContent=Math.round(r);
+  el.className='val'+(k==='cool'||k==='oilT'?(v>=110?' bad':v>=100?' warn':''):'');
+}
+function markNA(k){const el=$(k);el.className='val na';el.textContent='No disponible'}
+
+async function poll(){
+  let tick=0;
+  while(running){
+    for(const k of Object.keys(S)){
+      const s=S[k];
+      if(s.dead||tick%s.every) continue;
+      try{
+        if(s.hdr) await send('ATSH'+s.hdr);
+        const r=await send(s.cmd);
+        if(s.hdr) await send('ATSH7DF');
+        const b=parseResp(r,s.cmd);
+        if(b&&b.length>=s.n){s.fails=0;render(k,s.f(b))}
+        else if(++s.fails>=3){s.dead=true;markNA(k);log(`${k}: el auto no responde a ${s.cmd}`)}
+      }catch(e){
+        if(!running) return;
+        log('Error: '+e.message);
+        if(!demo&&(!server||!server.connected)) return;
+      }
+    }
+    tick++;
+    await sleep(20);
+  }
+}
+
+// ---------- Conexión ----------
+async function connect(){
+  if(!navigator.bluetooth){msg('Este navegador no soporta Web Bluetooth. Usa Chrome en Android o en escritorio (no funciona en iOS).');return}
+  try{
+    msg('');
+    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+    dev.addEventListener('gattserverdisconnected',onDisc);
+    setBadge('Conectando...');
+    server=await dev.gatt.connect();
+    rx=tx=null;
+    for(const s of await server.getPrimaryServices()){
+      let r=null,t=null;
+      for(const c of await s.getCharacteristics()){
+        if(!r&&(c.properties.notify||c.properties.indicate)) r=c;
+        if(!t&&(c.properties.write||c.properties.writeWithoutResponse)) t=c;
+      }
+      if(r&&t){rx=r;tx=t;break}
+    }
+    if(!rx||!tx) throw new Error('No encontré un canal serie BLE. Tu ELM327 podría ser Bluetooth clásico (no compatible con la web).');
+    await rx.startNotifications();
+    rx.addEventListener('characteristicvaluechanged',onData);
+    log('Conectado a '+(dev.name||'dispositivo'));
+    for(const c of ['ATZ','ATE0','ATL0','ATS0','ATH0','ATSP0']){const r=await send(c,6000);log(c+' → '+r)}
+    setBadge('Buscando protocolo...');
+    const r=await send('0100',15000);
+    log('0100 → '+r);
+    if(/UNABLE|ERROR|CAN ERROR/i.test(r)) throw new Error('No se pudo comunicar con el auto. Pon el contacto o enciende el motor.');
+    start();
+  }catch(e){
+    if(e.name==='NotFoundError'){setBadge('Desconectado');return}
+    setBadge('Error','err');msg(e.message);log(e.message);
+    try{dev&&dev.gatt.disconnect()}catch(_){}
+  }
+}
+function onDisc(){running=false;setBadge('Desconectado');$('bConn').textContent='Conectar';log('Desconectado')}
+async function start(){
+  setupCustom();running=true;setBadge(demo?'Demo':'Conectado','on');
+  $('bConn').textContent='Desconectar';
+  try{wl=await navigator.wakeLock?.request('screen')}catch(e){}
+  poll();
+}
+let wl=null;
+function stop(){
+  running=false;demo=false;
+  try{if(dev&&dev.gatt.connected)dev.gatt.disconnect()}catch(e){}
+  try{wl&&wl.release()}catch(e){}
+  setBadge('Desconectado');$('bConn').textContent='Conectar';$('bDemo').textContent='Modo demo';
+}
+
+// ---------- UI ----------
+$('bConn').onclick=()=>{if(running)stop();else connect()};
+$('bDemo').onclick=()=>{
+  if(running){stop();return}
+  demo=true;t0=Date.now();msg('Modo demo: datos simulados, no hay conexión con el auto.');
+  $('bDemo').textContent='Detener demo';start();
+};
+$('bSave').onclick=()=>{
+  const c={hdr:$('cHdr').value.trim().toUpperCase(),cmd:$('cCmd').value.trim().toUpperCase(),formula:$('cFor').value.trim(),unit:$('cUni').value.trim()};
+  if(c.cmd&&!/^[0-9A-F]{4,}$/.test(c.cmd)){msg('El comando debe ser hexadecimal, ej. 221234');return}
+  try{localStorage.setItem('oilP',JSON.stringify(c))}catch(e){}
+  setupCustom();msg('Guardado.');
+};
+(function(){const c=loadCustom();if(c){$('cHdr').value=c.hdr||'';$('cCmd').value=c.cmd||'';$('cFor').value=c.formula||'';$('cUni').value=c.unit||''}setupCustom()})();
+if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')) navigator.serviceWorker.register('sw.js');
+document.addEventListener('visibilitychange',async()=>{if(document.visibilityState==='visible'&&running){try{wl=await navigator.wakeLock?.request('screen')}catch(e){}}});
+</script>
+</body>
+</html>
