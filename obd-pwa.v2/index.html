@@ -1,0 +1,287 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0b0f14">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
+<title>OBD Monitor</title>
+<style>
+:root{--bg:#0b0f14;--card:#141b24;--line:#223041;--txt:#e8eef5;--mut:#8394a7;--ok:#3ddc97;--warn:#ffb020;--bad:#ff5a5f;--acc:#ff7a1a}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;padding:env(safe-area-inset-top) 16px 24px}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 0}
+h1{font-size:18px;margin:0}
+.badges{display:flex;gap:6px}
+.badge{font-size:12px;padding:4px 10px;border-radius:99px;border:1px solid var(--line);color:var(--mut)}
+.badge.on{color:var(--ok);border-color:var(--ok)}
+.badge.err{color:var(--bad);border-color:var(--bad)}
+.card{background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;margin-bottom:12px}
+.gauge{text-align:center}
+.gauge svg{width:100%;max-width:340px}
+.big{font-size:52px;font-weight:700;line-height:1}
+.unit{font-size:13px;color:var(--mut)}
+.grid{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-bottom:12px}
+.grid .card{margin:0;text-align:center}
+.lbl{font-size:12px;color:var(--mut);text-transform:uppercase;letter-spacing:.06em;margin-bottom:8px}
+.val{font-size:34px;font-weight:700}
+.val.warn{color:var(--warn)}.val.bad{color:var(--bad)}.val.na{color:var(--mut);font-size:15px;font-weight:500}
+.btns{display:flex;gap:10px;margin:10px 0}
+button{flex:1;border:0;border-radius:12px;padding:14px;font-size:16px;font-weight:600;color:#fff;background:var(--acc)}
+button.sec{background:#243447}
+button.gps{background:#1f8f63}
+#log{font:11px ui-monospace,monospace;color:var(--mut);max-height:120px;overflow:auto;white-space:pre-wrap}
+#msg{font-size:13px;color:var(--warn);margin:8px 0;min-height:0}
+</style>
+</head>
+<body>
+<header>
+  <h1>OBD Monitor</h1>
+  <div class="badges"><span id="gbadge" class="badge">GPS off</span><span id="badge" class="badge">Desconectado</span></div>
+</header>
+
+<div id="msg"></div>
+
+<div class="card gauge">
+  <div class="lbl">Velocidad (GPS)</div>
+  <svg viewBox="0 0 240 140">
+    <path d="M20 120 A100 100 0 0 1 220 120" fill="none" stroke="#223041" stroke-width="16" stroke-linecap="round"/>
+    <path id="arcS" d="M20 120 A100 100 0 0 1 220 120" fill="none" stroke="#3ddc97" stroke-width="16" stroke-linecap="round" stroke-dasharray="0 314.16"/>
+    <text x="20" y="138" fill="#8394a7" font-size="9" text-anchor="middle">0</text>
+    <text x="220" y="138" fill="#8394a7" font-size="9" text-anchor="middle">200</text>
+  </svg>
+  <div class="big" id="spd">--</div>
+  <div class="unit">km/h</div>
+</div>
+
+<div class="card gauge">
+  <div class="lbl">Revoluciones por minuto</div>
+  <svg viewBox="0 0 240 140">
+    <path d="M20 120 A100 100 0 0 1 220 120" fill="none" stroke="#223041" stroke-width="16" stroke-linecap="round"/>
+    <path id="arc" d="M20 120 A100 100 0 0 1 220 120" fill="none" stroke="#ff7a1a" stroke-width="16" stroke-linecap="round" stroke-dasharray="0 314.16"/>
+    <text x="20" y="138" fill="#8394a7" font-size="9" text-anchor="middle">0</text>
+    <text x="220" y="138" fill="#8394a7" font-size="9" text-anchor="middle">8000</text>
+  </svg>
+  <div class="big" id="rpm">--</div>
+  <div class="unit">rpm</div>
+</div>
+
+<div class="grid">
+  <div class="card"><div class="lbl">Temp. refrigerante</div><div class="val na" id="cool">--</div><div class="unit">°C</div></div>
+  <div class="card" id="maxCard"><div class="lbl">Velocidad máx.</div><div class="val" id="maxS">0</div><div class="unit">km/h · precisión ±<span id="acc">--</span> m</div></div>
+</div>
+
+<div class="btns">
+  <button id="bConn">Conectar</button>
+  <button id="bDemo" class="sec">Modo demo</button>
+</div>
+<div class="btns">
+  <button id="bGps" class="gps">Activar GPS</button>
+  <button id="bMax" class="sec">Reiniciar máx.</button>
+</div>
+
+<div class="card"><div class="lbl">Registro</div><div id="log"></div></div>
+
+<script>
+const $=id=>document.getElementById(id);
+const SERVICES=[0xfff0,0xffe0,0x18f0,'6e400001-b5a3-f393-e0a9-e50e24dcca9e','e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const log=t=>{const l=$('log');l.textContent+=t+'\n';l.scrollTop=l.scrollHeight};
+const setBadge=(t,c='')=>{const b=$('badge');b.textContent=t;b.className='badge '+c};
+const setG=(t,c='')=>{const b=$('gbadge');b.textContent=t;b.className='badge '+c};
+const msg=t=>$('msg').textContent=t||'';
+
+// ---------- Transporte ELM327 ----------
+let dev,server,rx,tx,buf='',pending=null,timer=null,chain=Promise.resolve(),demo=false,running=false;
+const enc=new TextEncoder(),dec=new TextDecoder();
+
+function onData(e){
+  buf+=dec.decode(e.target.value);
+  if(pending&&buf.includes('>')){
+    clearTimeout(timer);
+    const lines=buf.replace(/>/g,'').split(/[\r\n]+/).map(s=>s.trim()).filter(Boolean);
+    const p=pending;pending=null;p.res(lines.join(' '));
+  }
+}
+async function write(str){
+  const data=enc.encode(str);
+  for(let i=0;i<data.length;i+=20){
+    const ch=data.slice(i,i+20);
+    if(tx.properties.writeWithoutResponse) await tx.writeValueWithoutResponse(ch);
+    else await tx.writeValue(ch);
+  }
+}
+function send(cmd,timeout=5000){
+  const p=chain.then(()=>new Promise((res,rej)=>{
+    if(demo) return setTimeout(()=>res(simulate(cmd)),25);
+    buf='';pending={res,rej};
+    timer=setTimeout(()=>{pending=null;rej(new Error('timeout '+cmd))},timeout);
+    write(cmd+'\r').catch(rej);
+  }));
+  chain=p.catch(()=>{});
+  return p;
+}
+
+// ---------- Simulador (modo demo) ----------
+let t0=0;
+function simulate(cmd){
+  const t=(Date.now()-t0)/1000;
+  const hex=n=>Math.round(n).toString(16).toUpperCase().padStart(2,'0');
+  if(cmd==='010C'){const r=Math.round((850+Math.abs(Math.sin(t/3))*3200)*4);return `41 0C ${hex(r>>8)} ${hex(r&255)}`}
+  if(cmd==='0105') return `41 05 ${hex(40+Math.min(90,60+t*1.5))}`;
+  return 'OK';
+}
+
+// ---------- Parseo ----------
+function parseResp(resp,cmd){
+  const s=resp.replace(/\s/g,'').toUpperCase();
+  const head=(parseInt(cmd.slice(0,2),16)+0x40).toString(16).toUpperCase().padStart(2,'0')+cmd.slice(2);
+  const i=s.indexOf(head);
+  if(i<0) return null;
+  const h=s.slice(i+head.length),b=[];
+  for(let k=0;k+1<h.length;k+=2) b.push(parseInt(h.substr(k,2),16));
+  return b;
+}
+
+// ---------- Sensores OBD ----------
+const S={
+  rpm:{cmd:'010C',n:2,every:1,f:b=>(b[0]*256+b[1])/4},
+  cool:{cmd:'0105',n:1,every:4,f:b=>b[0]-40},
+};
+function render(k,v){
+  if(k==='rpm'){
+    $('rpm').textContent=Math.round(v);
+    $('arc').setAttribute('stroke-dasharray',`${Math.min(1,v/8000)*314.16} 314.16`);
+    $('arc').setAttribute('stroke',v>6000?'#ff5a5f':v>4500?'#ffb020':'#ff7a1a');
+    return;
+  }
+  const el=$(k);
+  el.textContent=Math.round(v);
+  el.className='val'+(v>=110?' bad':v>=100?' warn':'');
+}
+function markNA(k){const el=$(k);el.className='val na';el.textContent='No disponible'}
+
+async function poll(){
+  let tick=0;
+  while(running){
+    for(const k of Object.keys(S)){
+      const s=S[k];
+      if(s.dead||tick%s.every) continue;
+      try{
+        const r=await send(s.cmd);
+        const b=parseResp(r,s.cmd);
+        if(b&&b.length>=s.n){s.fails=0;render(k,s.f(b))}
+        else if(++s.fails>=3){s.dead=true;markNA(k);log(`${k}: el auto no responde a ${s.cmd}`)}
+      }catch(e){
+        if(!running) return;
+        log('Error: '+e.message);
+        if(!demo&&(!server||!server.connected)) return;
+      }
+    }
+    if(demo&&gpsId===null) setSpeed(Math.abs(Math.sin((Date.now()-t0)/9000))*110);
+    tick++;
+    await sleep(20);
+  }
+}
+
+// ---------- Velocímetro GPS ----------
+let gpsId=null,maxSpd=0,wl=null;
+function setSpeed(kmh){
+  $('spd').textContent=Math.round(kmh);
+  $('arcS').setAttribute('stroke-dasharray',`${Math.min(1,kmh/200)*314.16} 314.16`);
+  $('arcS').setAttribute('stroke',kmh>120?'#ff5a5f':kmh>90?'#ffb020':'#3ddc97');
+  if(kmh>maxSpd){maxSpd=kmh;$('maxS').textContent=Math.round(maxSpd)}
+}
+function gpsStart(){
+  if(!navigator.geolocation){msg('Este navegador no tiene GPS.');return}
+  msg('');setG('GPS buscando...');
+  gpsId=navigator.geolocation.watchPosition(p=>{
+    const c=p.coords;
+    $('acc').textContent=Math.round(c.accuracy);
+    setG('GPS ok','on');
+    if(c.speed==null) return;
+    setSpeed(c.speed<0.5?0:c.speed*3.6);
+  },err=>{
+    if(err.code===1){msg('Permiso de ubicación denegado. Actívalo en los ajustes del sitio.');gpsStop()}
+    else{setG('GPS sin señal','err');log('GPS: '+err.message)}
+  },{enableHighAccuracy:true,maximumAge:0,timeout:15000});
+  $('bGps').textContent='Detener GPS';
+  wake();
+}
+function gpsStop(){
+  if(gpsId!==null){navigator.geolocation.clearWatch(gpsId);gpsId=null}
+  setG('GPS off');$('bGps').textContent='Activar GPS';
+  $('spd').textContent='--';$('arcS').setAttribute('stroke-dasharray','0 314.16');
+  unwake();
+}
+
+// ---------- Pantalla encendida ----------
+async function wake(){try{if(!wl)wl=await navigator.wakeLock?.request('screen')}catch(e){}}
+function unwake(){if(!running&&gpsId===null){try{wl&&wl.release()}catch(e){}wl=null}}
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==='visible'){wl=null;if(running||gpsId!==null)wake()}
+});
+
+// ---------- Conexión ELM327 ----------
+async function connect(){
+  if(!navigator.bluetooth){msg('Este navegador no soporta Web Bluetooth. Usa Chrome en Android o en escritorio (no funciona en iOS).');return}
+  try{
+    msg('');
+    dev=await navigator.bluetooth.requestDevice({acceptAllDevices:true,optionalServices:SERVICES});
+    dev.addEventListener('gattserverdisconnected',onDisc);
+    setBadge('Conectando...');
+    server=await dev.gatt.connect();
+    rx=tx=null;
+    for(const s of await server.getPrimaryServices()){
+      let r=null,t=null;
+      for(const c of await s.getCharacteristics()){
+        if(!r&&(c.properties.notify||c.properties.indicate)) r=c;
+        if(!t&&(c.properties.write||c.properties.writeWithoutResponse)) t=c;
+      }
+      if(r&&t){rx=r;tx=t;break}
+    }
+    if(!rx||!tx) throw new Error('No encontré un canal serie BLE. Tu ELM327 podría ser Bluetooth clásico (no compatible con la web).');
+    await rx.startNotifications();
+    rx.addEventListener('characteristicvaluechanged',onData);
+    log('Conectado a '+(dev.name||'dispositivo'));
+    for(const c of ['ATZ','ATE0','ATL0','ATS0','ATH0','ATSP0']){const r=await send(c,6000);log(c+' → '+r)}
+    setBadge('Buscando protocolo...');
+    const r=await send('0100',15000);
+    log('0100 → '+r);
+    if(/UNABLE|ERROR|CAN ERROR/i.test(r)) throw new Error('No se pudo comunicar con el auto. Pon el contacto o enciende el motor.');
+    start();
+  }catch(e){
+    if(e.name==='NotFoundError'){setBadge('Desconectado');return}
+    setBadge('Error','err');msg(e.message);log(e.message);
+    try{dev&&dev.gatt.disconnect()}catch(_){}
+  }
+}
+function onDisc(){running=false;setBadge('Desconectado');$('bConn').textContent='Conectar';log('Desconectado');unwake()}
+function start(){
+  Object.values(S).forEach(s=>{s.fails=0;s.dead=false});
+  running=true;setBadge(demo?'Demo':'Conectado','on');
+  $('bConn').textContent='Desconectar';
+  wake();poll();
+}
+function stop(){
+  running=false;demo=false;
+  try{if(dev&&dev.gatt.connected)dev.gatt.disconnect()}catch(e){}
+  setBadge('Desconectado');$('bConn').textContent='Conectar';$('bDemo').textContent='Modo demo';
+  unwake();
+}
+
+// ---------- UI ----------
+$('bConn').onclick=()=>{if(running)stop();else connect()};
+$('bDemo').onclick=()=>{
+  if(running){stop();return}
+  demo=true;t0=Date.now();msg('Modo demo: datos simulados del auto (la velocidad es simulada solo si el GPS está apagado).');
+  $('bDemo').textContent='Detener demo';start();
+};
+$('bGps').onclick=()=>{if(gpsId===null)gpsStart();else gpsStop()};
+$('bMax').onclick=()=>{maxSpd=0;$('maxS').textContent='0'};
+if('serviceWorker' in navigator && (location.protocol==='https:'||location.hostname==='localhost')) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
